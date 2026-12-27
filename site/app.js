@@ -22,7 +22,6 @@ const familyDescriptions = {
   spd: "Symmetric positive definite · κ₂ ≈ 10²",
   ill_conditioned: "Dense, nonsymmetric · κ₂ ≈ 10¹⁰",
 };
-const baseline = "nalgebra";
 const metricNames = { residual: "Inverse residual", reference: "Relative reference error" };
 let lastFamily = "general";
 
@@ -101,13 +100,12 @@ function sampleAxis(values) {
 }
 
 function ratioAxis(groups) {
-  const furthest = Math.max(...groups.flatMap((group) =>
-    group.rows.map(({ value }) => Math.max(value, 1 / value))));
-  const bound = [2, 4, 10, 25, 50, 100].find((value) => value >= furthest)
+  const furthest = Math.max(...groups.flatMap((group) => group.rows.map(({ value }) => value)));
+  const bound = [1.25, 1.5, 2, 3, 5, 10, 20, 50, 100].find((value) => value >= furthest)
     ?? 10 ** Math.ceil(Math.log10(furthest));
   return {
-    position: (value) => 50 + 43 * Math.log(value) / Math.log(bound),
-    ticks: [1 / bound, 1, bound],
+    position: (value) => 5 + 90 * Math.log(value) / Math.log(bound),
+    ticks: [1, Math.sqrt(bound), bound],
     baseline: 1,
   };
 }
@@ -187,7 +185,7 @@ function resultRow(label, rows, axis, type, format, details, library = false) {
     plot.append(mark(tick === axis.baseline ? "gridline baseline" : "gridline", axis.position(tick)));
   }
   const values = element("span", "medians");
-  const quantity = { timings: "median", pooled: "ratio to nalgebra", accuracy: "highest error" }[type];
+  const quantity = { timings: "median", pooled: "time relative to fastest", accuracy: "highest error" }[type];
   rows.forEach((row, index) => {
     const trace = element("span", `trace ${row.backend}`);
     trace.style.setProperty("--trace-offset", `${(index - (rows.length - 1) / 2) * 18}px`);
@@ -224,7 +222,7 @@ function makePools(items, groupBy) {
     for (const method of Object.keys(methods)) {
       const times = new Map(series.filter((row) => row.method === method)
         .map((row) => [row.backend, row.value]));
-      if (!times.has(baseline)) continue;
+      if (!times.size) continue;
       const key = groupBy === "size" ? n : method;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push({ family, n, method, times });
@@ -237,23 +235,29 @@ function makePools(items, groupBy) {
       candidates.some((item) => item.times.has(backend)));
     const matches = candidates.filter((item) => backends.every((backend) => item.times.has(backend)));
     if (!matches.length) return [];
+    const pooledTimes = backends.map((backend) => {
+      const sum = matches.reduce((total, { times }) => total + Math.log(times.get(backend)), 0);
+      return { backend, value: Math.exp(sum / matches.length) };
+    });
+    const fastest = pooledTimes.reduce((best, row) => row.value < best.value ? row : best);
     return [{
       key,
       label: groupBy === "size" ? sizeLabel(key) : methods[key],
       methods: [...new Set(matches.map((item) => item.method))],
-      rows: backends.map((backend) => {
-        const constituents = matches.map(({ times, ...item }) => ({
-          ...item, ratio: times.get(backend) / times.get(baseline),
-        }));
-        const sum = constituents.reduce((total, item) => total + Math.log(item.ratio), 0);
-        return { backend, constituents, value: Math.exp(sum / matches.length) };
-      }),
+      baseline: fastest.backend,
+      rows: pooledTimes.map(({ backend, value }) => ({
+        backend,
+        value: value / fastest.value,
+        constituents: matches.map(({ times, ...item }) => ({
+          ...item, ratio: times.get(backend) / times.get(fastest.backend),
+        })),
+      })),
     }];
   });
 }
 
 function pooledRow(group, axis, library = false) {
-  const details = detailTable(["Library", "Family", "Size", "Method", "Ratio to nalgebra"],
+  const details = detailTable(["Library", "Family", "Size", "Method", `Ratio to ${libraries[group.baseline]}`],
     group.rows.flatMap(({ backend, constituents }) => constituents.map((item) => ({
       backend, values: [familyLabels[item.family], sizeLabel(item.n), methods[item.method], ratioText(item.ratio)],
     }))));
@@ -357,22 +361,22 @@ function render() {
   byId("timing-heading").textContent = method === "all" ? "Benchmark times"
     : `${methods[method]} ${method === "svd" ? "pseudoinverse" : "inversion"} benchmarks`;
   byId("row-heading").textContent = pooled && groupBy === "size" ? "Matrix size" : byLibrary ? "Library" : "Method";
-  byId("value-heading").textContent = pooled ? "Ratio to nalgebra" : "Median per inverse";
+  byId("value-heading").textContent = pooled ? "Time vs fastest" : "Median per inverse";
   byId("timings-download").firstChild.nodeValue = pooled ? "Download pooled CSV " : "Download timings CSV ";
   if (pooled) {
     const groups = makePools(items, groupBy);
     drawLegend("timing-legend", groups.flatMap((group) => group.rows), !byLibrary);
     const axis = ratioAxis(groups);
     drawAxis("plot-axis", axis, ratioText);
-    byId("timing-description").textContent = "Compare geometric means of matched median timing ratios.";
+    byId("timing-description").textContent = "Compare matched inversion times against the fastest library in each pool.";
     const matchedMethods = [...new Set(groups.flatMap((group) => group.methods))].map((key) => methods[key]);
     byId("case-description").textContent = groupBy === "size"
       ? `${familyLabels[family]} · Matched ${matchedMethods.join(", ")} cases`
       : `${familyLabels[family]} · 16 × 16, 64 × 64, and 256 × 256`;
-    byId("chart-note").textContent = "Log scale. Below 1× is faster than nalgebra. Expand a row to see its contributing cases.";
-    chart.setAttribute("aria-label", "Pooled timing ratios versus nalgebra");
+    byId("chart-note").textContent = "Log scale. The fastest library in each pool is 1×. Expand a row to see its contributing cases.";
+    chart.setAttribute("aria-label", "Pooled timing ratios relative to the fastest library");
     chart.replaceChildren(...groups.flatMap((group) => byLibrary
-      ? group.rows.map((row) => pooledRow({ label: libraries[row.backend], rows: [row] }, axis, true))
+      ? group.rows.map((row) => pooledRow({ ...group, label: libraries[row.backend], rows: [row] }, axis, true))
       : [pooledRow(group, axis)]));
   } else {
     const [selected] = items;
@@ -407,7 +411,7 @@ function csvRows(kind) {
         const filters = mode === "method" ? ["all"] : ["all", ...Object.keys(methods)];
         for (const method of filters) {
           for (const group of makePools(forMethod(items, method), mode)) {
-            for (const pool of group.rows) rows.push([family, method, mode, group.key, pool.backend, baseline,
+            for (const pool of group.rows) rows.push([family, method, mode, group.key, pool.backend, group.baseline,
               pool.constituents.length, pool.value, group.methods.join("|")]);
           }
         }

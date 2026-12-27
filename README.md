@@ -42,6 +42,6 @@ This runs the locked release build, replaces `data/run.json` with the local run,
 - Timings cover one full inverse from existing crate-native storage and include required copies, allocations, and teardown. Each sample records batch elapsed nanoseconds and iteration count. The chart shows their ratio, and the timing CSV includes both inputs to the ratio.
 - Accuracy checks run outside timing. The two-sided residual is relative to the Frobenius norm of the identity. Reference error uses the inverse from the generating factors. Input rounding makes that reference an approximation to the exact inverse of the stored matrix.
 
-The Pooled view takes geometric means of median time ratios against nalgebra. Each pool includes only identical family, size, and method combinations measured by every library shown in its row. When all methods are selected, the pools grouped by size use LU, the method all four libraries share. Open any pooled result to see its contributing cases.
+Each pool includes only identical family, size, and method combinations measured by every library in the comparison. The explorer takes the geometric mean of the median times for each library, then divides by the fastest library’s geometric mean in that pool. When all methods are selected, the pools grouped by size use LU, the method all four libraries share. Open any pooled result to see its contributing cases and baseline library.
 
 The numerical accuracy plots show one dot per fixture. The accuracy CSV includes both residuals and the reference error for each fixture.
