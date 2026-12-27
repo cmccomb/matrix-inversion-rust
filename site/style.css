@@ -9,6 +9,7 @@
   --green-tint: #edf4ec;
   --violet: #5947a9;
   --orange: #96440a;
+  --blue: #1c6085;
   --measure: ui-monospace, "SFMono-Regular", Consolas, monospace;
   font-family: "Avenir Next", Avenir, system-ui, sans-serif;
 }
@@ -126,6 +127,7 @@ h2 { font-size: clamp(1.65rem, 3vw, 2.2rem); line-height: 1.14; font-weight: 720
 .segmented span { display: block; border-radius: 5px; padding: 6px 11px; font-size: .83rem; font-weight: 660; white-space: nowrap; }
 .segmented input:checked + span { color: var(--green); background: var(--paper); box-shadow: 0 1px 3px #233c291d; }
 .segmented input:focus-visible + span { outline: 2px solid var(--green); outline-offset: -2px; }
+.segmented input:disabled + span { opacity: .55; cursor: default; }
 
 .chart-body { padding: 17px 22px 13px; }
 .chart-key { display: flex; justify-content: space-between; align-items: center; gap: 7px 14px; flex-wrap: wrap; }
@@ -136,9 +138,10 @@ h2 { font-size: clamp(1.65rem, 3vw, 2.2rem); line-height: 1.14; font-weight: 720
 .faer { color: var(--green); }
 .nalgebra { color: var(--violet); }
 .russell_lab { color: var(--orange); }
+.ndarray_linalg { color: var(--blue); }
 .chart-row {
   display: grid;
-  grid-template-columns: minmax(100px, 1fr) minmax(0, 5fr) minmax(122px, 1fr);
+  grid-template-columns: minmax(126px, 1fr) minmax(0, 5fr) minmax(122px, 1fr);
   align-items: center;
   gap: 14px;
 }
@@ -152,6 +155,7 @@ h2 { font-size: clamp(1.65rem, 3vw, 2.2rem); line-height: 1.14; font-weight: 720
 .result > summary::-webkit-details-marker { display: none; }
 .result > summary:hover, .result[open] > summary { background: #f7f9f5; }
 .method-name { display: flex; align-items: center; gap: 6px; font-weight: 710; font-size: .9rem; }
+.method-name small { display: block; font-size: .76em; font-weight: 600; color: var(--muted); }
 .method-name::after {
   content: "";
   width: 6px;
@@ -161,7 +165,7 @@ h2 { font-size: clamp(1.65rem, 3vw, 2.2rem); line-height: 1.14; font-weight: 720
   transform: translateY(-2px) rotate(45deg);
 }
 .result[open] .method-name::after { transform: translateY(2px) rotate(225deg); }
-.plot { height: 67px; }
+.plot { height: max(58px, calc(var(--row-count, 1) * 18px + 13px)); }
 .gridline { position: absolute; inset-block: 0; width: 1px; background: #e8ede7; }
 .gridline.baseline { background: #9aaba1; }
 .trace { position: absolute; inset-inline: 0; height: 12px; }
@@ -228,7 +232,7 @@ thead th { color: var(--muted); line-height: 1.2; font-size: .8rem; font-weight:
   .filters { padding: 12px 10px; }
   .segmented span { font-size: .75rem; padding: 6px 8px; }
   .chart-body { padding: 13px 10px 10px; }
-  .chart-row { grid-template-columns: minmax(58px, auto) minmax(0, 1fr) 68px; gap: 7px; }
+  .chart-row { grid-template-columns: minmax(84px, auto) minmax(0, 1fr) 68px; gap: 7px; }
   .axis, .method-name { font-size: .72rem; }
   .axis > :last-child { line-height: 1.15; }
   .medians { font-size: .67rem; }

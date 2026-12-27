@@ -1,6 +1,6 @@
 # Matrix Inversion in Rust
 
-A static benchmark explorer for dense square `f64` matrix inverses. It compares LU, QR, Cholesky, and SVD in [faer](https://docs.rs/faer/0.24.4/faer/) and [nalgebra](https://docs.rs/nalgebra/0.35.0/nalgebra/linalg/), with LU and SVD from [russell_lab](https://docs.rs/russell_lab/6.2.1/russell_lab/), on the same 16 × 16, 64 × 64, and 256 × 256 inputs.
+A static benchmark explorer for dense square `f64` matrix inverses. The main comparison measures pivoted LU in [faer](https://docs.rs/faer/0.24.4/faer/), [nalgebra](https://docs.rs/nalgebra/0.35.0/nalgebra/linalg/), [russell_lab](https://docs.rs/russell_lab/6.2.1/russell_lab/), and [ndarray-linalg with OpenBLAS](https://docs.rs/ndarray-linalg/0.18.1/ndarray_linalg/). All four run on the same 16 × 16, 64 × 64, and 256 × 256 inputs. QR and Cholesky are compared in faer and nalgebra. SVD also includes russell_lab.
 
 [Open the benchmark explorer](https://cmccomb.com/matrix-inversion-rust/)
 
@@ -16,13 +16,20 @@ Open `dist/index.html` directly or serve it from a static host. The site include
 
 ## Rerun the benchmarks
 
-Install Rust and run:
+Install Rust, OpenBLAS, and `pkg-config`. On macOS with Homebrew:
+
+```sh
+brew install openblas pkgconf
+export PKG_CONFIG_PATH="$(brew --prefix openblas)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+```
+
+On Debian or Ubuntu, the corresponding packages are `libopenblas-dev` and `pkg-config`. Then run:
 
 ```sh
 python3 scripts/build_site.py --measure
 ```
 
-This runs the locked release build, replaces `data/run.json` with the local run, and rebuilds the site. The saved environment records the CPU, operating system, compiler, crate versions, thread count, and SHA-256 over `Cargo.toml`, `Cargo.lock`, and `src/main.rs` in that order. The included measurements were collected on an Apple M1 using rustc 1.99.0.
+This runs the locked release build, replaces `data/run.json` with the local run, and rebuilds the site. The saved environment records the CPU, operating system, compiler, crate versions, thread count, the loaded OpenBLAS configuration, and SHA-256 over `Cargo.toml`, `Cargo.lock`, and `src/main.rs` in that order. The included measurements were collected on an Apple M1 using rustc 1.99.0 and OpenBLAS 0.3.33.
 
 ## What is being compared
 
@@ -30,10 +37,11 @@ This runs the locked release build, replaces `data/run.json` with the local run,
 - Cholesky runs on symmetric positive-definite matrices.
 - SVD forms a pseudoinverse with a cutoff of `n × f64::EPSILON × σmax` in faer and nalgebra and `1e-15 × σmax` in Russell. All fixture singular values exceed both cutoffs.
 - Russell uses the default Rust `algebra_linear` backend. Its public LU API also returns the determinant.
+- ndarray-linalg calls `inv()` on a column-major array through the `openblas-system` feature. The runner sets and checks OpenBLAS’s thread count before measuring.
 - The general and positive-definite families have a target 2-norm condition number of 100. The ill-conditioned general family has a target of 10 billion. Each family and size uses three seeded fixtures.
 - Timings cover one full inverse from existing crate-native storage and include required copies, allocations, and teardown. Each sample records batch elapsed nanoseconds and iteration count. The chart shows their ratio, and the timing CSV includes both inputs to the ratio.
 - Accuracy checks run outside timing. The two-sided residual is relative to the Frobenius norm of the identity. Reference error uses the inverse from the generating factors. Input rounding makes that reference an approximation to the exact inverse of the stored matrix.
 
-The Pooled view takes geometric means of ratios of median times against nalgebra on matching cases. Method pools use every applicable size and selected family. Size pools use LU and SVD, the methods measured in all three libraries. Open any pooled result to see its contributing cases.
+The Pooled view takes geometric means of median time ratios against nalgebra. Each pool includes only identical family, size, and method combinations measured by every library shown in its row. When all methods are selected, the pools grouped by size use LU, the method all four libraries share. Open any pooled result to see its contributing cases.
 
 The numerical accuracy plots show one dot per fixture. The accuracy CSV includes both residuals and the reference error for each fixture.

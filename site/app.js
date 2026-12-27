@@ -5,6 +5,12 @@ const { environment, cases } = JSON.parse(byId("benchmark-data").textContent);
 const filters = byId("filters");
 const accuracyFilters = byId("accuracy-filters");
 const methods = { lu: "LU", qr: "QR", cholesky: "Cholesky", svd: "SVD" };
+const libraries = {
+  faer: "faer",
+  nalgebra: "nalgebra",
+  russell_lab: "russell_lab",
+  ndarray_linalg: "ndarray-linalg",
+};
 const familyLabels = {
   general: "General",
   spd: "Positive definite",
@@ -17,9 +23,8 @@ const familyDescriptions = {
   ill_conditioned: "Dense, nonsymmetric · κ₂ ≈ 10¹⁰",
 };
 const baseline = "nalgebra";
-const sharedMethods = new Set(["lu", "svd"]);
 const metricNames = { residual: "Inverse residual", reference: "Relative reference error" };
-let lastFamily = "spd";
+let lastFamily = "general";
 
 function element(tag, className, label) {
   const node = document.createElement(tag);
@@ -123,6 +128,18 @@ function drawAxis(id, axis, format) {
   }));
 }
 
+function drawLegend(id, rows, visible) {
+  const legend = byId(id);
+  const backends = new Set(rows.map((row) => row.backend));
+  legend.hidden = !visible;
+  legend.replaceChildren(...Object.entries(libraries).filter(([key]) => backends.has(key))
+    .map(([key, label]) => {
+      const item = element("span", key);
+      item.append(element("i"), label);
+      return item;
+    }));
+}
+
 function plotMarks(row, position, type) {
   if (type === "pooled") return [mark("pooled-point", position(row.value))];
   if (type === "accuracy") {
@@ -152,7 +169,7 @@ function detailTable(columns, records) {
   const body = table.createTBody();
   for (const { backend, values } of records) {
     const record = body.insertRow();
-    const name = element("th", backend, backend);
+    const name = element("th", backend, libraries[backend]);
     name.scope = "row";
     record.append(name, ...values.map((label) => element("td", "", label)));
   }
@@ -160,10 +177,11 @@ function detailTable(columns, records) {
   return panel;
 }
 
-function resultRow(label, rows, axis, type, format, details) {
+function resultRow(label, rows, axis, type, format, details, library = false) {
   const result = element("details", "result");
   const summary = element("summary", "chart-row");
   const plot = element("span", "plot");
+  plot.style.setProperty("--row-count", rows.length);
   plot.setAttribute("aria-hidden", "true");
   for (const tick of axis.ticks) {
     plot.append(mark(tick === axis.baseline ? "gridline baseline" : "gridline", axis.position(tick)));
@@ -176,15 +194,20 @@ function resultRow(label, rows, axis, type, format, details) {
     trace.append(...plotMarks(row, axis.position, type));
     plot.append(trace);
     const value = element("span", row.backend);
-    value.append(element("span", "sr-only", `${row.backend} ${quantity} `), format(row.value));
+    const prefix = library ? "" : `${libraries[row.backend]} `;
+    value.append(element("span", "sr-only", `${prefix}${quantity} `), format(row.value));
     values.append(value);
   });
-  summary.append(element("span", "method-name", label), plot, values);
+  const name = element("span", "method-name");
+  const title = element("span", library ? rows[0].backend : "", label);
+  if (library && rows[0].backend === "ndarray_linalg") title.append(element("small", "", "OpenBLAS"));
+  name.append(title);
+  summary.append(name, plot, values);
   result.append(summary, details);
   return result;
 }
 
-function timingRow(method, rows, axis) {
+function timingRow(label, rows, axis, library = false) {
   const details = detailTable(["Library", "Median", "Middle 50%", "Full range", "Samples"], rows.map(
     (row) => ({
       backend: row.backend,
@@ -192,48 +215,49 @@ function timingRow(method, rows, axis) {
         `${time(row.min)} – ${time(row.max)}`, row.samples.length],
     }),
   ));
-  return resultRow(methods[method], rows, axis, "timings", time, details);
-}
-
-function comparableRatios(items) {
-  return items.flatMap((item) => {
-    const reference = new Map(item.series.filter((row) => row.backend === baseline)
-      .map((row) => [row.method, row.value]));
-    return item.series.filter((row) => reference.has(row.method)).map((row) => ({
-      family: item.family, n: item.n, method: row.method, backend: row.backend,
-      ratio: row.value / reference.get(row.method),
-    }));
-  });
+  return resultRow(label, rows, axis, "timings", time, details, library);
 }
 
 function makePools(items, groupBy) {
-  const comparisons = comparableRatios(items);
   const groups = new Map();
-  for (const row of comparisons) {
-    if (groupBy === "size" && !sharedMethods.has(row.method)) continue;
-    const key = groupBy === "size" ? row.n : row.method;
-    if (!groups.has(key)) groups.set(key, new Map());
-    const backends = groups.get(key);
-    if (!backends.has(row.backend)) backends.set(row.backend, []);
-    backends.get(row.backend).push(row);
+  for (const { family, n, series } of items) {
+    for (const method of Object.keys(methods)) {
+      const times = new Map(series.filter((row) => row.method === method)
+        .map((row) => [row.backend, row.value]));
+      if (!times.has(baseline)) continue;
+      const key = groupBy === "size" ? n : method;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push({ family, n, method, times });
+    }
   }
   const keys = groupBy === "size" ? Array.from(groups.keys()) : Object.keys(methods);
-  return keys.filter((key) => groups.has(key)).map((key) => ({
-    key,
-    label: groupBy === "size" ? sizeLabel(key) : methods[key],
-    rows: Array.from(groups.get(key), ([backend, constituents]) => ({
-      backend, constituents,
-      value: Math.exp(constituents.reduce((sum, item) => sum + Math.log(item.ratio), 0) / constituents.length),
-    })),
-  }));
+  return keys.filter((key) => groups.has(key)).flatMap((key) => {
+    const candidates = groups.get(key);
+    const backends = Object.keys(libraries).filter((backend) =>
+      candidates.some((item) => item.times.has(backend)));
+    const matches = candidates.filter((item) => backends.every((backend) => item.times.has(backend)));
+    if (!matches.length) return [];
+    return [{
+      key,
+      label: groupBy === "size" ? sizeLabel(key) : methods[key],
+      methods: [...new Set(matches.map((item) => item.method))],
+      rows: backends.map((backend) => {
+        const constituents = matches.map(({ times, ...item }) => ({
+          ...item, ratio: times.get(backend) / times.get(baseline),
+        }));
+        const sum = constituents.reduce((total, item) => total + Math.log(item.ratio), 0);
+        return { backend, constituents, value: Math.exp(sum / matches.length) };
+      }),
+    }];
+  });
 }
 
-function pooledRow(group, axis) {
+function pooledRow(group, axis, library = false) {
   const details = detailTable(["Library", "Family", "Size", "Method", "Ratio to nalgebra"],
     group.rows.flatMap(({ backend, constituents }) => constituents.map((item) => ({
       backend, values: [familyLabels[item.family], sizeLabel(item.n), methods[item.method], ratioText(item.ratio)],
     }))));
-  return resultRow(group.label, group.rows, axis, "pooled", ratioText, details);
+  return resultRow(group.label, group.rows, axis, "pooled", ratioText, details, library);
 }
 
 function accuracyGroups(items) {
@@ -260,21 +284,27 @@ function accuracyGroups(items) {
   }));
 }
 
-function renderAccuracy(items, family, size) {
+function renderAccuracy(items, family, size, method) {
   const groups = accuracyGroups(items);
   const metric = accuracyFilters.elements.metric.value;
   const axis = sampleAxis(groups.flatMap((group) => group.rows
     .flatMap((row) => row.fixtures.map((item) => item.value))));
   drawAxis("accuracy-axis", axis, errorTick);
   const chart = byId("accuracy-chart");
-  chart.setAttribute("aria-label", `${metricNames[metric]} by inversion method`);
-  chart.replaceChildren(...groups.map(({ method, rows }) => {
+  const byLibrary = method !== "all";
+  byId("accuracy-row-heading").textContent = byLibrary ? "Library" : "Method";
+  drawLegend("accuracy-legend", groups.flatMap((group) => group.rows), !byLibrary);
+  chart.setAttribute("aria-label", `${metricNames[metric]} by ${byLibrary ? "library" : "inversion method"}`);
+  function accuracyRow(label, rows) {
     const details = detailTable(["Library", "Family", "Size", "Seed", metricNames[metric]],
       rows.flatMap(({ backend, fixtures }) => fixtures.map((item) => ({
         backend, values: [familyLabels[item.family], sizeLabel(item.n), item.seed, errorText(item.value)],
       }))));
-    return resultRow(methods[method], rows, axis, "accuracy", errorText, details);
-  }));
+    return resultRow(label, rows, axis, "accuracy", errorText, details, byLibrary);
+  }
+  chart.replaceChildren(...groups.flatMap((group) => byLibrary
+    ? group.rows.map((row) => accuracyRow(libraries[row.backend], [row]))
+    : [accuracyRow(methods[group.method], group.rows)]));
 
   const body = byId("accuracy-rows");
   body.replaceChildren();
@@ -283,73 +313,103 @@ function renderAccuracy(items, family, size) {
       const row = body.insertRow();
       const name = element("th", "", methods[method]);
       name.scope = "row";
-      row.append(name, element("td", backend, backend),
+      row.append(name, element("td", backend, libraries[backend]),
         element("td", "", errorText(Math.max(...fixtures.map((item) => item.residual)))),
         element("td", "", errorText(Math.max(...fixtures.map((item) => item.reference)))));
     }
   }
   const dimensions = size === "pooled" ? "all three sizes" : sizeLabel(Number(size));
-  byId("accuracy-description").textContent = `${familyLabels[family]}, ${dimensions}.`;
+  const prefix = byLibrary ? `${methods[method]} · ` : "";
+  byId("accuracy-description").textContent = `${prefix}${familyLabels[family]}, ${dimensions}.`;
+}
+
+function forMethod(items, method) {
+  if (method === "all") return items;
+  return items.map((item) => ({ ...item, series: item.series.filter((row) => row.method === method) }))
+    .filter((item) => item.series.length);
 }
 
 function selection() {
   const family = filters.elements.family.value;
   const size = filters.elements.size.value;
-  const items = measuredCases.filter((item) => (family === "all" || item.family === family)
+  const method = filters.elements.method.value;
+  const eligible = measuredCases.filter((item) => (family === "all" || item.family === family)
     && (size === "pooled" || item.n === Number(size)));
-  return { family, size, items };
+  return { family, size, method, items: forMethod(eligible, method) };
 }
 
 function render() {
   const pooled = filters.elements.size.value === "pooled";
+  const cholesky = filters.elements.method.value === "cholesky";
   byId("all-families").hidden = !pooled;
   byId("pool-controls").hidden = !pooled;
   if (!pooled && filters.elements.family.value === "all") filters.elements.family.value = lastFamily;
+  for (const control of filters.elements.family) {
+    control.disabled = cholesky && control.value !== "spd";
+  }
+  if (cholesky) filters.elements.family.value = "spd";
   if (filters.elements.family.value !== "all") lastFamily = filters.elements.family.value;
 
-  const { family, size, items } = selection();
+  const { family, size, method, items } = selection();
   const chart = byId("chart");
   const groupBy = filters.elements.group.value;
-  byId("row-heading").textContent = pooled && groupBy === "size" ? "Matrix size" : "Method";
+  const byLibrary = method !== "all" && (!pooled || groupBy === "method");
+  byId("timing-heading").textContent = method === "all" ? "Benchmark times"
+    : `${methods[method]} ${method === "svd" ? "pseudoinverse" : "inversion"} benchmarks`;
+  byId("row-heading").textContent = pooled && groupBy === "size" ? "Matrix size" : byLibrary ? "Library" : "Method";
   byId("value-heading").textContent = pooled ? "Ratio to nalgebra" : "Median per inverse";
   byId("timings-download").firstChild.nodeValue = pooled ? "Download pooled CSV " : "Download timings CSV ";
   if (pooled) {
     const groups = makePools(items, groupBy);
+    drawLegend("timing-legend", groups.flatMap((group) => group.rows), !byLibrary);
     const axis = ratioAxis(groups);
     drawAxis("plot-axis", axis, ratioText);
     byId("timing-description").textContent = "Compare geometric means of matched median timing ratios.";
+    const matchedMethods = [...new Set(groups.flatMap((group) => group.methods))].map((key) => methods[key]);
     byId("case-description").textContent = groupBy === "size"
-      ? `${familyLabels[family]} · LU and SVD, measured in all three libraries`
+      ? `${familyLabels[family]} · Matched ${matchedMethods.join(", ")} cases`
       : `${familyLabels[family]} · 16 × 16, 64 × 64, and 256 × 256`;
     byId("chart-note").textContent = "Log scale. Below 1× is faster than nalgebra. Expand a row to see its contributing cases.";
     chart.setAttribute("aria-label", "Pooled timing ratios versus nalgebra");
-    chart.replaceChildren(...groups.map((group) => pooledRow(group, axis)));
+    chart.replaceChildren(...groups.flatMap((group) => byLibrary
+      ? group.rows.map((row) => pooledRow({ label: libraries[row.backend], rows: [row] }, axis, true))
+      : [pooledRow(group, axis)]));
   } else {
     const [selected] = items;
+    drawLegend("timing-legend", selected.series, !byLibrary);
     const axis = sampleAxis(selected.series.flatMap(({ min, max }) => [min, max]));
     drawAxis("plot-axis", axis, (value) => time(value, true));
-    byId("timing-description").textContent = "Factor the matrix and return its full inverse.";
-    byId("case-description").textContent = family === "spd" ? familyDescriptions[family]
-      : `${familyDescriptions[family]} · Cholesky requires positive definiteness.`;
+    byId("timing-description").textContent = method === "lu"
+      ? "Four libraries computing the full inverse with partial pivoting."
+      : method === "svd" ? "Factor the matrix and return its pseudoinverse."
+        : "Factor the matrix and return its full inverse.";
+    byId("case-description").textContent = method === "all" && family !== "spd"
+      ? `${familyDescriptions[family]} · Cholesky requires positive definiteness.` : familyDescriptions[family];
     byId("chart-note").textContent = "Log scale. Boxes show the middle 50% of timing samples. Expand a row for timing ranges.";
-    chart.setAttribute("aria-label", "Timing distributions by inversion method");
-    chart.replaceChildren(...Object.keys(methods).flatMap((method) => {
-      const rows = selected.series.filter((item) => item.method === method);
-      return rows.length ? [timingRow(method, rows, axis)] : [];
-    }));
+    chart.setAttribute("aria-label", `Timing distributions by ${byLibrary ? "library" : "inversion method"}`);
+    chart.replaceChildren(...(byLibrary
+      ? selected.series.map((row) => timingRow(libraries[row.backend], [row], axis, true))
+      : Object.keys(methods).flatMap((key) => {
+        const rows = selected.series.filter((item) => item.method === key);
+        return rows.length ? [timingRow(methods[key], rows, axis)] : [];
+      })));
   }
-  renderAccuracy(items, family, size);
+  renderAccuracy(items, family, size, method);
 }
 
 function csvRows(kind) {
   if (kind === "pooled") {
-    const rows = [["family_filter", "group_by", "group", "library", "baseline", "case_count", "geometric_mean_ratio"]];
+    const rows = [["family_filter", "method_filter", "group_by", "group", "library",
+      "baseline", "case_count", "geometric_mean_ratio", "matched_methods"]];
     for (const family of Object.keys(familyLabels)) {
       const items = measuredCases.filter((item) => family === "all" || family === item.family);
       for (const mode of ["method", "size"]) {
-        for (const { key, rows: pools } of makePools(items, mode)) {
-          for (const pool of pools) rows.push([family, mode, key, pool.backend, baseline,
-            pool.constituents.length, pool.value]);
+        const filters = mode === "method" ? ["all"] : ["all", ...Object.keys(methods)];
+        for (const method of filters) {
+          for (const group of makePools(forMethod(items, method), mode)) {
+            for (const pool of group.rows) rows.push([family, method, mode, group.key, pool.backend, baseline,
+              pool.constituents.length, pool.value, group.methods.join("|")]);
+          }
         }
       }
     }
@@ -390,18 +450,22 @@ const date = environment.date_utc.slice(0, 10);
 byId("run-line").textContent = `${environment.cpu} · Single thread · ${date}`;
 for (const [key, value] of [
   ["Run date (UTC)", environment.date_utc],
+  ["Explorer version", document.querySelector('meta[name="explorer-version"]').content],
   ["Machine", `${environment.cpu}, ${environment.architecture}`],
   ["Operating system", environment.os],
   ["Compiler", environment.compiler],
   ["Build and threads", `${environment.profile}, ${environment.threads} thread`],
   ["Libraries", Object.entries(environment.dependencies).map(([name, version]) => `${name} ${version}`).join(", ")],
+  ["OpenBLAS", `${environment.openblas.config} · ${environment.openblas.threads} thread`],
   ["Source SHA-256", environment.benchmark_sha256],
 ]) {
   byId("environment").append(element("dt", "", key), element("dd", "", value));
 }
 
 const params = new URLSearchParams(location.search);
-const groups = [filters.elements.family, filters.elements.size, filters.elements.group, accuracyFilters.elements.metric];
+const groups = [filters.elements.method, filters.elements.family, filters.elements.size,
+  filters.elements.group, accuracyFilters.elements.metric];
+if (params.get("size") === "pooled" && !params.has("method")) filters.elements.method.value = "all";
 
 function syncUrl() {
   if (location.protocol === "file:") return;
@@ -419,8 +483,8 @@ filters.addEventListener("change", () => {
   syncUrl();
 });
 accuracyFilters.addEventListener("change", () => {
-  const { family, size, items } = selection();
-  renderAccuracy(items, family, size);
+  const { family, size, items, method } = selection();
+  renderAccuracy(items, family, size, method);
   syncUrl();
 });
 byId("timings-download").addEventListener("click", () => {
