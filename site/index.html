@@ -182,7 +182,7 @@
         </article>
         <article>
           <h3>Pooled timing ratios</h3>
-          <p>Each pooled row uses only family, size, and method combinations measured by every library in that row. It divides each library’s median by nalgebra’s median for the same case, then takes the geometric mean with equal weight per case. The all-methods pool by size uses LU, the method all four libraries share. Expand a row to see its contributing cases.</p>
+          <p>Each pool uses only family, size, and method combinations measured by every library in the comparison. For each library, the explorer takes the geometric mean of the case medians with equal weight per case, then divides by the smallest geometric mean in that pool. The all-methods pool by size uses LU, the method all four libraries share. Expanded rows show each case’s ratio to the pool’s fastest library.</p>
         </article>
       </div>
       <details class="provenance">
