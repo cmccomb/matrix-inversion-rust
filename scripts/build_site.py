@@ -32,11 +32,14 @@ def measure():
     stdout = subprocess.check_output(
         ["cargo", "run", "--release", "--locked"], cwd=ROOT, text=True
     )
+    measurements = json.loads(stdout)
     lock = (ROOT / "Cargo.lock").read_text()
     dependencies = {
         pkg["name"]: pkg["version"]
         for pkg in tomllib.loads(lock)["package"]
-        if pkg["name"] in ("faer", "nalgebra", "russell_lab", "algebra_linear")
+        if pkg["name"] in (
+            "faer", "nalgebra", "russell_lab", "algebra_linear", "ndarray", "ndarray-linalg"
+        )
     }
     compiler = subprocess.check_output(["rustc", "--version"], cwd=ROOT, text=True)
     source_files = ("Cargo.toml", "Cargo.lock", "src/main.rs")
@@ -56,9 +59,10 @@ def measure():
             "profile": "Cargo release",
             "threads": 1,
             "dependencies": dependencies,
+            "openblas": measurements["openblas"],
             "benchmark_sha256": digest.hexdigest(),
         },
-        "cases": json.loads(stdout),
+        "cases": measurements["cases"],
     }
     DATA.parent.mkdir(exist_ok=True)
     DATA.write_text(json.dumps(run, separators=(",", ":"), allow_nan=False) + "\n")
@@ -73,6 +77,8 @@ def main():
         measure()
     site = ROOT / "site"
     html = (site / "index.html").read_text()
+    package = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]
+    html = html.replace("/* VERSION */", package["version"])
     code = (site / "app.js").read_text()
     data = DATA.read_text().replace("<", "\\u003c").strip()
     html = html.replace("/* STYLES */", (site / "style.css").read_text())

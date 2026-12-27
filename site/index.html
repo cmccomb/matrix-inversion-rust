@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Compare the runtime and accuracy of four dense matrix inversion methods in Rust.">
+  <meta name="description" content="Compare pivoted LU inversion in faer, nalgebra, russell_lab, and ndarray-linalg with OpenBLAS.">
+  <meta name="explorer-version" content="/* VERSION */">
   <title>Matrix Inversion in Rust</title>
   <link rel="icon" href="data:,">
   <style>/* STYLES */</style>
@@ -25,7 +26,7 @@
     <div class="intro">
       <div>
         <h1>Matrix Inversion<br> in Rust</h1>
-        <p>Compare LU, QR, Cholesky, and SVD on dense <code>f64</code> matrices with faer, nalgebra, and russell_lab.</p>
+        <p>Compare pivoted LU inversion on dense <code>f64</code> matrices in faer, nalgebra, russell_lab, and ndarray-linalg with OpenBLAS.</p>
         <p id="run-line" class="run-line"></p>
       </div>
       <div class="equation" role="img" aria-label="The product of a two-by-two matrix and its inverse is the identity.">
@@ -49,7 +50,7 @@
     <section id="timing">
       <div class="section-heading">
         <div>
-          <h2>Benchmark times</h2>
+          <h2 id="timing-heading">LU inversion benchmarks</h2>
           <p id="timing-description">Factor the matrix and return its full inverse.</p>
         </div>
         <button class="download" type="button" id="timings-download" hidden>Download timings CSV <span aria-hidden="true">↓</span></button>
@@ -58,10 +59,20 @@
       <div class="panel" id="explorer" hidden>
         <form id="filters" class="filters">
           <fieldset>
+            <legend>Inversion method</legend>
+            <div class="segmented">
+              <label><input name="method" type="radio" value="lu" checked><span>LU</span></label>
+              <label><input name="method" type="radio" value="qr"><span>QR</span></label>
+              <label><input name="method" type="radio" value="cholesky"><span>Cholesky</span></label>
+              <label><input name="method" type="radio" value="svd"><span>SVD</span></label>
+              <label><input name="method" type="radio" value="all"><span>All methods</span></label>
+            </div>
+          </fieldset>
+          <fieldset>
             <legend>Matrix family</legend>
             <div class="segmented">
-              <label><input name="family" type="radio" value="general"><span>General</span></label>
-              <label><input name="family" type="radio" value="spd" checked><span>Positive definite</span></label>
+              <label><input name="family" type="radio" value="general" checked><span>General</span></label>
+              <label><input name="family" type="radio" value="spd"><span>Positive definite</span></label>
               <label><input name="family" type="radio" value="ill_conditioned"><span>Ill-conditioned</span></label>
               <label id="all-families" hidden><input name="family" type="radio" value="all"><span>All families</span></label>
             </div>
@@ -87,14 +98,10 @@
         <div class="chart-body">
           <div class="chart-key">
             <p id="case-description" aria-live="polite"></p>
-            <div class="legend" aria-label="Chart legend">
-              <span class="faer"><i></i>faer</span>
-              <span class="nalgebra"><i></i>nalgebra</span>
-              <span class="russell_lab"><i></i>russell_lab</span>
-            </div>
+            <div class="legend" id="timing-legend" aria-label="Chart legend"></div>
           </div>
           <div class="chart-row axis" aria-hidden="true">
-            <span id="row-heading">Method</span>
+            <span id="row-heading">Library</span>
             <div class="plot-axis" id="plot-axis"></div>
             <span id="value-heading">Median per inverse</span>
           </div>
@@ -126,14 +133,10 @@
         <div class="chart-body">
           <div class="chart-key">
             <p>Lower error is better.</p>
-            <div class="legend" aria-label="Accuracy legend">
-              <span class="faer"><i></i>faer</span>
-              <span class="nalgebra"><i></i>nalgebra</span>
-              <span class="russell_lab"><i></i>russell_lab</span>
-            </div>
+            <div class="legend" id="accuracy-legend" aria-label="Accuracy legend"></div>
           </div>
           <div class="chart-row axis" aria-hidden="true">
-            <span>Method</span>
+            <span id="accuracy-row-heading">Library</span>
             <div class="plot-axis" id="accuracy-axis"></div>
             <span>Highest error</span>
           </div>
@@ -175,10 +178,11 @@
           <h3>Inversion methods</h3>
           <p>LU uses partial pivoting. QR uses Householder reflections without pivoting. Cholesky requires symmetric positive-definite inputs. The SVD cutoff is <span class="math"><i>n</i> ε σ<sub>max</sub></span> in faer and nalgebra and <span class="math">10⁻¹⁵ σ<sub>max</sub></span> in russell_lab. All fixture singular values exceed both cutoffs.</p>
           <p>Russell’s default Rust backend runs LU through <code>mat_inverse</code>, which also returns a determinant, and SVD through <code>mat_pseudo_inverse</code>.</p>
+          <p>ndarray-linalg uses <code>inv()</code> on a column-major array, with OpenBLAS providing the native LAPACK calls.</p>
         </article>
         <article>
           <h3>Pooled timing ratios</h3>
-          <p>For each matching family, size, and method, the explorer divides a library’s median time by nalgebra’s median time. It takes the geometric mean of these ratios, with equal weight per case. The size view uses LU and SVD, the methods measured in all three libraries. Expand a pooled row to see which cases contribute.</p>
+          <p>Each pooled row uses only family, size, and method combinations measured by every library in that row. It divides each library’s median by nalgebra’s median for the same case, then takes the geometric mean with equal weight per case. The all-methods pool by size uses LU, the method all four libraries share. Expand a row to see its contributing cases.</p>
         </article>
       </div>
       <details class="provenance">
@@ -186,7 +190,7 @@
         <dl id="environment"></dl>
         <p>Results describe one machine and one run. Every observation is batch elapsed time divided by the number of inversions. Whiskers extend to the furthest observations within 1.5 interquartile ranges of the quartiles. Dots show observations beyond the whiskers.</p>
       </details>
-      <p class="sources">API documentation for <a href="https://docs.rs/faer/0.24.4/faer/">faer</a>, <a href="https://docs.rs/nalgebra/0.35.0/nalgebra/linalg/">nalgebra</a>, and <a href="https://docs.rs/russell_lab/6.2.1/russell_lab/">russell_lab</a>.</p>
+      <p class="sources">API documentation for <a href="https://docs.rs/faer/0.24.4/faer/">faer</a>, <a href="https://docs.rs/nalgebra/0.35.0/nalgebra/linalg/">nalgebra</a>, <a href="https://docs.rs/russell_lab/6.2.1/russell_lab/">russell_lab</a>, and <a href="https://docs.rs/ndarray-linalg/0.18.1/ndarray_linalg/">ndarray-linalg</a>.</p>
       <p class="sources"><a href="https://github.com/cmccomb/matrix-inversion-rust">Source on GitHub</a> · <a href="https://cmccomb.com/smartcore_vs_linfa/">SmartCore vs Linfa</a></p>
     </section>
   </main>

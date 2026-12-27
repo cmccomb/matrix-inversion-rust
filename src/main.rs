@@ -1,8 +1,11 @@
 use faer::linalg::solvers::DenseSolveCore;
 use faer::{Mat, Par, Side};
 use nalgebra::DMatrix;
+use ndarray::{Array2, ShapeBuilder};
+use ndarray_linalg::Inverse as NdarrayInverse;
 use russell_lab::{Matrix, mat_inverse, mat_pseudo_inverse};
 use serde::Serialize;
+use std::ffi::{CStr, c_char, c_int};
 use std::hint::black_box;
 use std::io;
 use std::time::{Duration, Instant};
@@ -47,21 +50,29 @@ enum Backend {
     Faer,
     Nalgebra,
     RussellLab,
+    NdarrayLinalg,
 }
 
 enum Inverse {
     Faer(Mat<f64>),
     Nalgebra(DMatrix<f64>),
     RussellLab(Matrix),
+    NdarrayLinalg(Array2<f64>),
 }
 
 impl Backend {
-    const ALL: [Self; 3] = [Self::Faer, Self::Nalgebra, Self::RussellLab];
+    const ALL: [Self; 4] = [
+        Self::Faer,
+        Self::Nalgebra,
+        Self::RussellLab,
+        Self::NdarrayLinalg,
+    ];
 
     fn supports(self, method: Method) -> bool {
         match self {
             Self::Faer | Self::Nalgebra => true,
             Self::RussellLab => matches!(method, Method::Lu | Method::Svd),
+            Self::NdarrayLinalg => matches!(method, Method::Lu),
         }
     }
 
@@ -104,6 +115,10 @@ impl Backend {
                 }
                 Some(Inverse::RussellLab(inverse))
             }
+            Self::NdarrayLinalg => match method {
+                Method::Lu => fixture.ndarray.inv().ok().map(Inverse::NdarrayLinalg),
+                Method::Qr | Method::Cholesky | Method::Svd => None,
+            },
         }
     }
 }
@@ -132,6 +147,7 @@ struct Fixture {
     nalgebra: DMatrix<f64>,
     faer: Mat<f64>,
     russell: Matrix,
+    ndarray: Array2<f64>,
     reference: DMatrix<f64>,
 }
 
@@ -161,10 +177,12 @@ impl Fixture {
 
         let faer = Mat::from_fn(n, n, |i, j| nalgebra[(i, j)]);
         let russell = Matrix::initialized(n, n, |i, j| nalgebra[(i, j)]);
+        let ndarray = Array2::from_shape_fn((n, n).f(), |(i, j)| nalgebra[(i, j)]);
         Self {
             nalgebra,
             faer,
             russell,
+            ndarray,
             reference,
         }
     }
@@ -175,6 +193,7 @@ impl Fixture {
             Inverse::Faer(matrix) => DMatrix::from_fn(n, n, |i, j| matrix[(i, j)]),
             Inverse::Nalgebra(matrix) => matrix,
             Inverse::RussellLab(matrix) => DMatrix::from_column_slice(n, n, matrix.as_data()),
+            Inverse::NdarrayLinalg(matrix) => DMatrix::from_fn(n, n, |i, j| matrix[(i, j)]),
         };
         let identity = DMatrix::identity(n, n);
         let left = (&self.nalgebra * &inverse - &identity).norm() / (n as f64).sqrt();
@@ -320,9 +339,47 @@ fn benchmark(family: Family, n: usize) -> Case {
     }
 }
 
+unsafe extern "C" {
+    fn openblas_set_num_threads(threads: c_int);
+    fn openblas_get_num_threads() -> c_int;
+    fn openblas_get_config() -> *const c_char;
+}
+
+#[derive(Serialize)]
+struct OpenBlas {
+    config: String,
+    threads: c_int,
+}
+
+impl OpenBlas {
+    fn single_thread() -> Self {
+        // OpenBLAS exposes this process-wide setting and a library-owned
+        // NUL-terminated configuration string. Read them before any timing.
+        unsafe {
+            openblas_set_num_threads(1);
+            let threads = openblas_get_num_threads();
+            assert_eq!(threads, 1, "OpenBLAS must use one thread");
+            let config = openblas_get_config();
+            assert!(
+                !config.is_null(),
+                "OpenBLAS did not report its configuration"
+            );
+            let config = CStr::from_ptr(config).to_string_lossy().into_owned();
+            Self { config, threads }
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Run {
+    openblas: OpenBlas,
+    cases: Vec<Case>,
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     faer::set_global_parallelism(Par::Seq);
     russell_lab::set_num_threads(1);
+    let openblas = OpenBlas::single_thread();
     let mut cases = Vec::new();
     for family in Family::ALL {
         for n in SIZES {
@@ -330,6 +387,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cases.push(benchmark(family, n));
         }
     }
-    serde_json::to_writer(io::stdout().lock(), &cases)?;
+    serde_json::to_writer(io::stdout().lock(), &Run { openblas, cases })?;
     Ok(())
 }
