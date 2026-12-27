@@ -1,0 +1,12 @@
+[package]
+name = "matrix-inversion-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+faer = { version = "=0.24.4", default-features = false, features = ["std", "linalg"] }
+nalgebra = "=0.35.0"
+russell_lab = "=6.2.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
