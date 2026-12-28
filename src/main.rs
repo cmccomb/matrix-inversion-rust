@@ -10,9 +10,12 @@ use std::hint::black_box;
 use std::io;
 use std::time::{Duration, Instant};
 
-const SIZES: [usize; 3] = [16, 64, 256];
+const SIZES: [usize; 4] = [16, 64, 256, 1024];
 const SEEDS: [u64; 3] = [101, 202, 303];
-const ROUNDS: usize = 30;
+const BLOCK_SIZE: usize = 8;
+const FULL_ROUNDS: usize = 30;
+const STRESS_ROUNDS: usize = 10;
+const STRESS_SIZE: usize = 1024;
 const MIN_BATCH: Duration = Duration::from_millis(3);
 const MAX_ITERATIONS: u32 = 65_536;
 
@@ -22,16 +25,28 @@ enum Family {
     General,
     Spd,
     IllConditioned,
+    Tridiagonal,
+    BlockDiagonal,
 }
 
 impl Family {
-    const ALL: [Self; 3] = [Self::General, Self::Spd, Self::IllConditioned];
+    const ALL: [Self; 5] = [
+        Self::General,
+        Self::Spd,
+        Self::IllConditioned,
+        Self::Tridiagonal,
+        Self::BlockDiagonal,
+    ];
 
     fn condition(self) -> f64 {
         match self {
-            Self::General | Self::Spd => 1e2,
+            Self::General | Self::Spd | Self::Tridiagonal | Self::BlockDiagonal => 1e2,
             Self::IllConditioned => 1e10,
         }
+    }
+
+    fn is_positive_definite(self) -> bool {
+        matches!(self, Self::Spd | Self::Tridiagonal)
     }
 }
 
@@ -154,26 +169,14 @@ struct Fixture {
 impl Fixture {
     fn new(n: usize, family: Family, seed: u64) -> Self {
         let mut rng = Seeded(seed);
-        let left = rng.orthogonal(n);
-        let right = match family {
-            Family::Spd => left.clone(),
-            _ => rng.orthogonal(n),
-        };
-        let spectrum: Vec<_> = (0..n)
-            .map(|i| family.condition().powf(-(i as f64) / (n - 1) as f64))
-            .collect();
-        let scaled_left = DMatrix::from_fn(n, n, |i, j| left[(i, j)] * spectrum[j]);
-        let scaled_right = DMatrix::from_fn(n, n, |i, j| right[(i, j)] / spectrum[j]);
-        let mut nalgebra = scaled_left * right.transpose();
-        let reference = scaled_right * left.transpose();
-
-        if matches!(family, Family::Spd) {
-            for j in 0..n {
-                for i in 0..j {
-                    nalgebra[(i, j)] = nalgebra[(j, i)];
-                }
+        let (nalgebra, reference) = match family {
+            Family::General | Family::IllConditioned => {
+                Self::dense_spectral(&mut rng, n, family.condition(), false)
             }
-        }
+            Family::Spd => Self::dense_spectral(&mut rng, n, family.condition(), true),
+            Family::Tridiagonal => Self::tridiagonal(&mut rng, n, family.condition()),
+            Family::BlockDiagonal => Self::block_diagonal(&mut rng, n, family.condition()),
+        };
 
         let faer = Mat::from_fn(n, n, |i, j| nalgebra[(i, j)]);
         let russell = Matrix::initialized(n, n, |i, j| nalgebra[(i, j)]);
@@ -185,6 +188,98 @@ impl Fixture {
             ndarray,
             reference,
         }
+    }
+
+    fn dense_spectral(
+        rng: &mut Seeded,
+        n: usize,
+        condition: f64,
+        symmetric: bool,
+    ) -> (DMatrix<f64>, DMatrix<f64>) {
+        let left = rng.orthogonal(n);
+        let right = if symmetric {
+            left.clone()
+        } else {
+            rng.orthogonal(n)
+        };
+        let spectrum: Vec<_> = (0..n)
+            .map(|i| condition.powf(-(i as f64) / (n - 1) as f64))
+            .collect();
+        let scaled_left = DMatrix::from_fn(n, n, |i, j| left[(i, j)] * spectrum[j]);
+        let scaled_right = DMatrix::from_fn(n, n, |i, j| right[(i, j)] / spectrum[j]);
+        let mut matrix = scaled_left * right.transpose();
+        let reference = scaled_right * left.transpose();
+
+        if symmetric {
+            for j in 0..n {
+                for i in 0..j {
+                    matrix[(i, j)] = matrix[(j, i)];
+                }
+            }
+        }
+        (matrix, reference)
+    }
+
+    fn tridiagonal(rng: &mut Seeded, n: usize, condition: f64) -> (DMatrix<f64>, DMatrix<f64>) {
+        let angle = std::f64::consts::PI / (n + 1) as f64;
+        let cosine = angle.cos();
+        let smallest = 1.0 / condition;
+        let diagonal = (1.0 + smallest) / 2.0;
+        let off_diagonal = (1.0 - smallest) / (4.0 * cosine);
+        let signs: Vec<_> = (0..n)
+            .map(|_| if rng.next() & 1 == 0 { -1.0 } else { 1.0 })
+            .collect();
+
+        let mut matrix = DMatrix::zeros(n, n);
+        for i in 0..n {
+            matrix[(i, i)] = diagonal;
+            if i + 1 < n {
+                let value = off_diagonal * signs[i] * signs[i + 1];
+                matrix[(i, i + 1)] = value;
+                matrix[(i + 1, i)] = value;
+            }
+        }
+
+        // For the unsigned Toeplitz matrix, Usmani's formula reduces to a
+        // ratio of second-kind Chebyshev polynomials. Applying the random
+        // diagonal sign matrix on both sides gives the signed inverse in
+        // O(n^2), instead of explicitly summing the eigendecomposition in
+        // O(n^3).
+        let x = diagonal / (2.0 * off_diagonal);
+        let mut chebyshev = vec![1.0; n + 1];
+        if n > 0 {
+            chebyshev[1] = 2.0 * x;
+        }
+        for order in 2..=n {
+            chebyshev[order] = 2.0 * x * chebyshev[order - 1] - chebyshev[order - 2];
+        }
+        let mut reference = DMatrix::zeros(n, n);
+        for j in 0..n {
+            for i in 0..=j {
+                let parity = if (i + j) % 2 == 0 { 1.0 } else { -1.0 };
+                let value = signs[i] * signs[j] * parity * chebyshev[i] * chebyshev[n - j - 1]
+                    / (off_diagonal * chebyshev[n]);
+                reference[(i, j)] = value;
+                reference[(j, i)] = value;
+            }
+        }
+        (matrix, reference)
+    }
+
+    fn block_diagonal(rng: &mut Seeded, n: usize, condition: f64) -> (DMatrix<f64>, DMatrix<f64>) {
+        assert_eq!(n % BLOCK_SIZE, 0, "matrix size must fit whole blocks");
+        let mut matrix = DMatrix::zeros(n, n);
+        let mut reference = DMatrix::zeros(n, n);
+        for start in (0..n).step_by(BLOCK_SIZE) {
+            let (block, inverse) = Self::dense_spectral(rng, BLOCK_SIZE, condition, false);
+            for j in 0..BLOCK_SIZE {
+                for i in 0..BLOCK_SIZE {
+                    matrix[(start + i, start + j)] = block[(i, j)];
+                    reference[(start + i, start + j)] = inverse[(i, j)];
+                }
+            }
+        }
+        (matrix, reference)
     }
 
     fn quality(&self, inverse: Inverse, seed: u64) -> Quality {
@@ -277,8 +372,14 @@ struct Case {
 
 fn benchmark(family: Family, n: usize) -> Case {
     let fixtures = SEEDS.map(|seed| Fixture::new(n, family, seed));
-    let mut methods = vec![Method::Lu, Method::Qr, Method::Svd];
-    if matches!(family, Family::Spd) {
+    let stress = n >= STRESS_SIZE;
+    let rounds = if stress { STRESS_ROUNDS } else { FULL_ROUNDS };
+    let mut methods = if stress {
+        vec![Method::Lu]
+    } else {
+        vec![Method::Lu, Method::Qr, Method::Svd]
+    };
+    if !stress && family.is_positive_definite() {
         methods.insert(2, Method::Cholesky);
     }
     let mut series: Vec<_> = methods
@@ -290,7 +391,7 @@ fn benchmark(family: Family, n: usize) -> Case {
                 .map(move |backend| Series {
                     method,
                     backend,
-                    samples: Vec::with_capacity(ROUNDS),
+                    samples: Vec::with_capacity(rounds),
                     quality: Vec::new(),
                 })
         })
@@ -303,7 +404,7 @@ fn benchmark(family: Family, n: usize) -> Case {
 
     let mut order: Vec<_> = (0..series.len()).collect();
     let mut rng = Seeded(9001 + n as u64);
-    for round in 0..ROUNDS {
+    for round in 0..rounds {
         let fixture_index = round % fixtures.len();
         let fixture = &fixtures[fixture_index];
         for i in (1..order.len()).rev() {
@@ -389,4 +490,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     serde_json::to_writer(io::stdout().lock(), &Run { openblas, cases })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn condition_number(matrix: &DMatrix<f64>) -> f64 {
+        let values = matrix.clone().svd(false, false).singular_values;
+        values.max() / values.min()
+    }
+
+    fn reference_residual(fixture: &Fixture) -> f64 {
+        let identity = DMatrix::identity(fixture.nalgebra.nrows(), fixture.nalgebra.ncols());
+        (&fixture.nalgebra * &fixture.reference - identity).norm()
+            / (fixture.nalgebra.nrows() as f64).sqrt()
+    }
+
+    #[test]
+    fn tridiagonal_fixture_has_the_requested_structure() {
+        let fixture = Fixture::new(16, Family::Tridiagonal, 101);
+        for j in 0_usize..16 {
+            for i in 0_usize..16 {
+                if i.abs_diff(j) > 1 {
+                    assert_eq!(fixture.nalgebra[(i, j)], 0.0);
+                }
+                assert_eq!(fixture.nalgebra[(i, j)], fixture.nalgebra[(j, i)]);
+            }
+        }
+        assert!(fixture.nalgebra.clone().cholesky().is_some());
+        assert!((condition_number(&fixture.nalgebra) / 100.0 - 1.0).abs() < 1e-10);
+        assert!(reference_residual(&fixture) < 1e-11);
+    }
+
+    #[test]
+    fn block_diagonal_fixture_has_independent_eight_by_eight_blocks() {
+        let fixture = Fixture::new(64, Family::BlockDiagonal, 202);
+        for j in 0..64 {
+            for i in 0..64 {
+                if i / BLOCK_SIZE != j / BLOCK_SIZE {
+                    assert_eq!(fixture.nalgebra[(i, j)], 0.0);
+                }
+            }
+        }
+        assert!((condition_number(&fixture.nalgebra) / 100.0 - 1.0).abs() < 1e-10);
+        assert!(reference_residual(&fixture) < 1e-11);
+    }
+
+    #[test]
+    fn structured_seeds_change_the_fixture_without_changing_its_spectrum() {
+        for family in [Family::Tridiagonal, Family::BlockDiagonal] {
+            let first = Fixture::new(16, family, 101);
+            let second = Fixture::new(16, family, 202);
+            assert_ne!(first.nalgebra, second.nalgebra);
+            assert!((condition_number(&first.nalgebra) / family.condition() - 1.0).abs() < 1e-10);
+            assert!((condition_number(&second.nalgebra) / family.condition() - 1.0).abs() < 1e-10);
+        }
+    }
 }
