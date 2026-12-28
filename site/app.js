@@ -15,14 +15,19 @@ const familyLabels = {
   general: "General",
   spd: "Positive definite",
   ill_conditioned: "Ill-conditioned",
+  tridiagonal: "Tridiagonal",
+  block_diagonal: "Block diagonal",
   all: "All families",
 };
 const familyDescriptions = {
   general: "Dense, nonsymmetric · κ₂ ≈ 10²",
   spd: "Symmetric positive definite · κ₂ ≈ 10²",
   ill_conditioned: "Dense, nonsymmetric · κ₂ ≈ 10¹⁰",
+  tridiagonal: "Symmetric tridiagonal · κ₂ ≈ 10² · dense APIs",
+  block_diagonal: "Independent 8 × 8 blocks · κ₂ ≈ 10² · dense APIs",
 };
 const metricNames = { residual: "Inverse residual", reference: "Relative reference error" };
+const choleskyFamilies = new Set(["spd", "tridiagonal"]);
 let lastFamily = "general";
 
 function element(tag, className, label) {
@@ -49,10 +54,13 @@ function time(ns, tick = false) {
 const ratioText = (ratio) => `${Number(ratio.toPrecision(3))}×`;
 const errorText = (value) => value.toExponential(2).replace("e-", "e−");
 const errorTick = (value) => value.toExponential(0).replace("e-", "e−");
-const sizeLabel = (n) => `${n} × ${n}`;
+const sizeLabel = (n) => `${n.toLocaleString("en-US")} × ${n.toLocaleString("en-US")}`;
 const perInverse = (sample) => sample.elapsed_ns / sample.iterations;
 const residual = (quality) => Math.max(quality.left_residual, quality.right_residual);
 const measuredCases = cases.map((item) => ({ ...item, series: item.series.map(summarize) }));
+const availableSizes = [...new Set(cases.map((item) => item.n))].sort((a, b) => a - b);
+const allSizeDescription = new Intl.ListFormat("en-US").format(availableSizes.map(sizeLabel));
+const stressSize = 1024;
 
 function summarize(series) {
   const sorted = series.samples.map(perInverse).sort((a, b) => a - b);
@@ -322,7 +330,7 @@ function renderAccuracy(items, family, size, method) {
         element("td", "", errorText(Math.max(...fixtures.map((item) => item.reference)))));
     }
   }
-  const dimensions = size === "pooled" ? "all three sizes" : sizeLabel(Number(size));
+  const dimensions = size === "pooled" ? `all ${availableSizes.length} sizes` : sizeLabel(Number(size));
   const prefix = byLibrary ? `${methods[method]} · ` : "";
   byId("accuracy-description").textContent = `${prefix}${familyLabels[family]}, ${dimensions}.`;
 }
@@ -344,14 +352,23 @@ function selection() {
 
 function render() {
   const pooled = filters.elements.size.value === "pooled";
+  const stress = !pooled && Number(filters.elements.size.value) >= stressSize;
+  for (const control of filters.elements.method) {
+    control.disabled = stress && control.value !== "lu";
+  }
+  if (stress && filters.elements.method.value !== "lu") {
+    filters.elements.method.value = "lu";
+  }
   const cholesky = filters.elements.method.value === "cholesky";
   byId("all-families").hidden = !pooled;
   byId("pool-controls").hidden = !pooled;
   if (!pooled && filters.elements.family.value === "all") filters.elements.family.value = lastFamily;
   for (const control of filters.elements.family) {
-    control.disabled = cholesky && control.value !== "spd";
+    control.disabled = cholesky && !choleskyFamilies.has(control.value);
   }
-  if (cholesky) filters.elements.family.value = "spd";
+  if (cholesky && !choleskyFamilies.has(filters.elements.family.value)) {
+    filters.elements.family.value = "spd";
+  }
   if (filters.elements.family.value !== "all") lastFamily = filters.elements.family.value;
 
   const { family, size, method, items } = selection();
@@ -372,7 +389,7 @@ function render() {
     const matchedMethods = [...new Set(groups.flatMap((group) => group.methods))].map((key) => methods[key]);
     byId("case-description").textContent = groupBy === "size"
       ? `${familyLabels[family]} · Matched ${matchedMethods.join(", ")} cases`
-      : `${familyLabels[family]} · 16 × 16, 64 × 64, and 256 × 256`;
+      : `${familyLabels[family]} · ${allSizeDescription}`;
     byId("chart-note").textContent = "Log scale. The fastest library in each pool is 1×. Expand a row to see its contributing cases.";
     chart.setAttribute("aria-label", "Pooled timing ratios relative to the fastest library");
     chart.replaceChildren(...groups.flatMap((group) => byLibrary
@@ -384,10 +401,10 @@ function render() {
     const axis = sampleAxis(selected.series.flatMap(({ min, max }) => [min, max]));
     drawAxis("plot-axis", axis, (value) => time(value, true));
     byId("timing-description").textContent = method === "lu"
-      ? "Four libraries computing the full inverse with partial pivoting."
+      ? `Four libraries computing the full inverse with partial pivoting.${stress ? " Stress tier: 10 batches." : ""}`
       : method === "svd" ? "Factor the matrix and return its pseudoinverse."
         : "Factor the matrix and return its full inverse.";
-    byId("case-description").textContent = method === "all" && family !== "spd"
+    byId("case-description").textContent = method === "all" && !choleskyFamilies.has(family)
       ? `${familyDescriptions[family]} · Cholesky requires positive definiteness.` : familyDescriptions[family];
     byId("chart-note").textContent = "Log scale. Boxes show the middle 50% of timing samples. Expand a row for timing ranges.";
     chart.setAttribute("aria-label", `Timing distributions by ${byLibrary ? "library" : "inversion method"}`);
