@@ -1,5 +1,12 @@
 # Release history
 
+## 0.4.0
+
+- Added native retired-instruction measurements, CSV exports, provenance, and a time/instructions switch to the explorer.
+- Added Apple CPU Counter collection to CI with exact case-coverage validation and downloadable artifacts.
+- Changed pooled charts to one page-wide best-average baseline that remains 1× in every row.
+- Added explicit leading-order dense FLOP estimates and clarified their distinction from measured CPU instructions.
+
 ## 0.3.0
 
 - Added symmetric tridiagonal and nonsymmetric 8 × 8 block-diagonal matrix families with analytic reference inverses.
