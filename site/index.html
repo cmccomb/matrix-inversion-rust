@@ -15,7 +15,7 @@
     <div class="wrap header-inner">
       <a class="brand" href="#">Rust Benchmarks</a>
       <nav aria-label="Sections">
-        <a href="#timing">Timing</a>
+        <a href="#timing">Performance</a>
         <a href="#accuracy">Accuracy</a>
         <a href="#methodology">Methodology</a>
       </nav>
@@ -58,6 +58,13 @@
 
       <div class="panel" id="explorer" hidden>
         <form id="filters" class="filters">
+          <fieldset>
+            <legend>Performance metric</legend>
+            <div class="segmented">
+              <label><input name="performance_metric" type="radio" value="time" checked><span>Time</span></label>
+              <label><input name="performance_metric" type="radio" value="instructions"><span>Retired instructions</span></label>
+            </div>
+          </fieldset>
           <fieldset>
             <legend>Inversion method</legend>
             <div class="segmented">
@@ -174,6 +181,10 @@
           <p>The runner calibrates batches to at least 3 ms where possible, then records 30 shuffled batches per method and library through 256 × 256, cycling through the three fixtures. The 1,024 × 1,024 stress tier records 10 shuffled LU batches for all four libraries. Each measurement starts with a prepared dense matrix and includes any copy required by the API, factorization, inverse construction, and teardown. Structured families still use dense storage and dense APIs; they do not claim banded or sparse complexity gains.</p>
         </article>
         <article>
+          <h3>Operation-count protocol</h3>
+          <p>Apple CPU Counters samples the native <code>FIXED_INSTRUCTIONS</code> counter at 1 ms intervals inside signposted inversion batches. Each family and size is captured as a separate trace, with one prepared fixture and a batch calibrated to at least 250 ms where possible. The site reports retired instructions per completed inverse. These are measured hardware instructions, not source-level operation counts, and are specific to the compiler, processor, libraries, and native dependencies recorded below.</p>
+        </article>
+        <article>
           <h3>Accuracy checks</h3>
           <p>Residual is the larger of <span class="math">‖AX − I‖<sub>F</sub></span> and <span class="math">‖XA − I‖<sub>F</sub></span>, divided by √<i>n</i>. Reference error is <span class="math">‖X − X<sub>ref</sub>‖<sub>F</sub> / ‖X<sub>ref</sub>‖<sub>F</sub></span>. The reference comes from the generating spectral factors, the tridiagonal eigendecomposition, or the inverse of each generated block. Input rounding makes it an approximation to the exact inverse of the stored matrix, especially at κ₂ = 10¹⁰.</p>
         </article>
@@ -184,12 +195,16 @@
           <p>ndarray-linalg uses <code>inv()</code> on a column-major array, with OpenBLAS providing the native LAPACK calls.</p>
         </article>
         <article>
-          <h3>Pooled timing ratios</h3>
-          <p>Each pool uses only family, size, and method combinations measured by every library in the comparison. For each library, the explorer takes the geometric mean of the case medians with equal weight per case, then divides by the smallest geometric mean in that pool. The all-methods pool by size uses LU, the method all four libraries share. Expanded rows show each case’s ratio to the pool’s fastest library.</p>
+          <h3>Pooled performance ratios</h3>
+          <p>Each page uses only family, size, and method combinations shared by every library in the comparison. One baseline library is chosen for the whole page: the library with the lowest geometric-mean ratio across all visible matched cases. That library remains 1× in every row, so the reference never changes while reading the chart; a competitor can still fall below 1× in an individual row. The all-methods view grouped by size uses LU, the method all four libraries share.</p>
+        </article>
+        <article>
+          <h3>Dense operation models</h3>
+          <p>The expanded instruction view also shows leading-order dense floating-point operation estimates: (8/3)<i>n</i>³ for LU inversion, (11/3)<i>n</i>³ for QR, (7/3)<i>n</i>³ for Cholesky, and 14<i>n</i>³ for SVD pseudoinversion. These are method-level analytical estimates, not hardware counter measurements, and intentionally do not vary by library.</p>
         </article>
       </div>
       <details class="provenance">
-        <summary>Run provenance and box plot statistics</summary>
+        <summary>Run provenance, counters, and box plot statistics</summary>
         <dl id="environment"></dl>
         <p>Results describe one machine and one run. Every observation is batch elapsed time divided by the number of inversions. Whiskers extend to the furthest observations within 1.5 interquartile ranges of the quartiles. Dots show observations beyond the whiskers.</p>
       </details>

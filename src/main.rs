@@ -1,3 +1,5 @@
+mod signpost;
+
 use faer::linalg::solvers::DenseSolveCore;
 use faer::{Mat, Par, Side};
 use nalgebra::DMatrix;
@@ -8,6 +10,7 @@ use serde::Serialize;
 use std::ffi::{CStr, c_char, c_int};
 use std::hint::black_box;
 use std::io;
+use std::thread;
 use std::time::{Duration, Instant};
 
 const SIZES: [usize; 4] = [16, 64, 256, 1024];
@@ -18,6 +21,8 @@ const STRESS_ROUNDS: usize = 10;
 const STRESS_SIZE: usize = 1024;
 const MIN_BATCH: Duration = Duration::from_millis(3);
 const MAX_ITERATIONS: u32 = 65_536;
+const OPERATION_MIN_BATCH: Duration = Duration::from_millis(250);
+const OPERATION_PAUSE: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +53,16 @@ impl Family {
     fn is_positive_definite(self) -> bool {
         matches!(self, Self::Spd | Self::Tridiagonal)
     }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Spd => "spd",
+            Self::IllConditioned => "ill_conditioned",
+            Self::Tridiagonal => "tridiagonal",
+            Self::BlockDiagonal => "block_diagonal",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -57,6 +72,17 @@ enum Method {
     Qr,
     Cholesky,
     Svd,
+}
+
+impl Method {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Lu => "lu",
+            Self::Qr => "qr",
+            Self::Cholesky => "cholesky",
+            Self::Svd => "svd",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -88,6 +114,15 @@ impl Backend {
             Self::Faer | Self::Nalgebra => true,
             Self::RussellLab => matches!(method, Method::Lu | Method::Svd),
             Self::NdarrayLinalg => matches!(method, Method::Lu),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Faer => "faer",
+            Self::Nalgebra => "nalgebra",
+            Self::RussellLab => "russell_lab",
+            Self::NdarrayLinalg => "ndarray_linalg",
         }
     }
 
@@ -345,17 +380,31 @@ impl Series {
             })
     }
 
-    fn time_batch(&self, fixture: &Fixture, iterations: u32) -> Duration {
-        let start = Instant::now();
+    fn run_batch(&self, fixture: &Fixture, iterations: u32) {
         for _ in 0..iterations {
             drop(black_box(self.inverse(black_box(fixture))));
         }
+    }
+
+    fn time_batch(&self, fixture: &Fixture, iterations: u32) -> Duration {
+        let start = Instant::now();
+        self.run_batch(fixture, iterations);
         start.elapsed()
     }
 
     fn calibrate(&self, fixture: &Fixture) -> u32 {
         let mut iterations = 1;
         while self.time_batch(fixture, iterations) < MIN_BATCH && iterations < MAX_ITERATIONS {
+            iterations *= 2;
+        }
+        iterations
+    }
+
+    fn calibrate_operations(&self, fixture: &Fixture) -> u32 {
+        let mut iterations = 1;
+        while self.time_batch(fixture, iterations) < OPERATION_MIN_BATCH
+            && iterations < MAX_ITERATIONS
+        {
             iterations *= 2;
         }
         iterations
@@ -374,14 +423,7 @@ fn benchmark(family: Family, n: usize) -> Case {
     let fixtures = SEEDS.map(|seed| Fixture::new(n, family, seed));
     let stress = n >= STRESS_SIZE;
     let rounds = if stress { STRESS_ROUNDS } else { FULL_ROUNDS };
-    let mut methods = if stress {
-        vec![Method::Lu]
-    } else {
-        vec![Method::Lu, Method::Qr, Method::Svd]
-    };
-    if !stress && family.is_positive_definite() {
-        methods.insert(2, Method::Cholesky);
-    }
+    let methods = methods_for(family, n);
     let mut series: Vec<_> = methods
         .into_iter()
         .flat_map(|method| {
@@ -440,6 +482,58 @@ fn benchmark(family: Family, n: usize) -> Case {
     }
 }
 
+fn methods_for(family: Family, n: usize) -> Vec<Method> {
+    if n >= STRESS_SIZE {
+        return vec![Method::Lu];
+    }
+    let mut methods = vec![Method::Lu, Method::Qr, Method::Svd];
+    if family.is_positive_definite() {
+        methods.insert(2, Method::Cholesky);
+    }
+    methods
+}
+
+fn operation_counts(family_filter: Option<&str>, size_filter: Option<usize>) {
+    for family in Family::ALL {
+        if family_filter.is_some_and(|filter| filter != family.as_str()) {
+            continue;
+        }
+        for n in SIZES {
+            if size_filter.is_some_and(|filter| filter != n) {
+                continue;
+            }
+            let fixture = Fixture::new(n, family, SEEDS[0]);
+            for method in methods_for(family, n) {
+                for backend in Backend::ALL
+                    .into_iter()
+                    .filter(|backend| backend.supports(method))
+                {
+                    let series = Series {
+                        method,
+                        backend,
+                        samples: Vec::new(),
+                        quality: Vec::new(),
+                    };
+                    eprintln!("Counting {family:?} {n} × {n} {method:?} {backend:?}");
+                    let iterations = series.calibrate_operations(&fixture);
+                    let label = format!(
+                        "{}|{}|{}|{}",
+                        family.as_str(),
+                        n,
+                        method.as_str(),
+                        backend.as_str()
+                    );
+                    thread::sleep(OPERATION_PAUSE);
+                    signpost::interval(&label, iterations.into(), || {
+                        series.run_batch(&fixture, iterations)
+                    });
+                    thread::sleep(OPERATION_PAUSE);
+                }
+            }
+        }
+    }
+}
+
 unsafe extern "C" {
     fn openblas_set_num_threads(threads: c_int);
     fn openblas_get_num_threads() -> c_int;
@@ -481,6 +575,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     faer::set_global_parallelism(Par::Seq);
     russell_lab::set_num_threads(1);
     let openblas = OpenBlas::single_thread();
+    let arguments: Vec<_> = std::env::args().collect();
+    if arguments.get(1).map(String::as_str) == Some("--operation-counts") {
+        let family = arguments.get(2).map(String::as_str);
+        let size = arguments.get(3).map(|value| value.parse()).transpose()?;
+        operation_counts(family, size);
+        return Ok(());
+    }
     let mut cases = Vec::new();
     for family in Family::ALL {
         for n in SIZES {
